@@ -1,7 +1,12 @@
 # Token Radar — make.fun bounty token-radar-01
 
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/HGG-Y/makefun-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/HGG-Y/makefun-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
 A token launch radar: ranks pre-token protocols by an implied token value derived
 only from the sealed DefiLlama snapshot, and gives every protocol a concrete farm plan.
+Entered in [make.fun](https://make.fun/bounty/token-radar-01)'s “Build the best token launch radar” bounty, $1,325 in USDC.
 
 - Bounty: `token-radar-01` — $1,325 total ($1,000 first place), deadline 2026-12-14T10:00Z
 - Model: `radar-2` (see `lib/model.ts`)
