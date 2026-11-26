@@ -1,20 +1,7 @@
-// Token launch radar — entry point, Node 22, standard library only.
-//
-// What this program does, in order:
-//   1. load the sealed DefiLlama snapshot (a file, or a directory holding snapshot.json)
-//   2. score every pre-token protocol with the radar-2 model in lib/model.ts
-//   3. run the board through the extra checks in lib/validate.ts, then the gate check
-//   4. write board.json and data.js, copy the dashboard and the three screenshots,
-//      and finish with the dossier the judge reads.
-//
-// The dashboard is a plain static page. It reads window.RADAR from data.js, so it
-// needs no network and no framework. The screenshots are the three views the gate
-// asks for: the board, one protocol's detail, and one filtered view.
-//
-// Run it outside the grader like this:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json|dir>
+// Token launch radar. Node 22.18+, offline, standard library only.
 
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -29,12 +16,14 @@ import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.t
 import { validateBoard } from './lib/validate.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
+// The grading worker reads these public build artifacts under a separate identity.
+process.umask(0o022);
 const repoRoot = fileURLToPath(new URL('.', import.meta.url));
 
 // Limits the gate enforces on the dossier text and on the screenshots.
 const DOSSIER_TEXT_LIMIT = 65_536;
 const SHOT_LIMIT = { max: 4, max_bytes: 524_288 };
-const SHOT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const DOSSIER_BYTE_LIMIT = 1_572_864;
 
 // Pick a --flag value out of the command line: `--flag value` or `--flag=value`.
 function flagValue(flag: string, fallback: string): string {
@@ -85,40 +74,42 @@ writeFileSync(join(outputDir, 'data.js'), dataScript(radar));
 function copyDirectory(source: string, target: string): string[] {
   if (!existsSync(source)) return [];
   mkdirSync(target, { recursive: true });
+  chmodSync(target, 0o755);
   const names: string[] = [];
   for (const entry of readdirSync(source)) {
     if (entry.startsWith('.')) continue;
     const from = join(source, entry);
     if (!statSync(from).isFile()) continue;
-    copyFileSync(from, join(target, entry));
+    const to = join(target, entry);
+    copyFileSync(from, to);
+    chmodSync(to, 0o644);
     names.push(entry);
   }
   return names;
 }
 
 const dashboardFiles = copyDirectory(join(repoRoot, 'dashboard'), join(outputDir, 'dashboard'));
+// Generate the page first when capturing the three views from a new snapshot.
+if (process.argv.includes('--preview')) {
+  process.stdout.write(`Preview: ${join(outputDir, 'dashboard', 'index.html')}\n`);
+  process.exit(0);
+}
+
 const screenshotFiles = copyDirectory(join(repoRoot, 'screenshots'), join(outputDir, 'screenshots'));
 if (screenshotFiles.length < 3) {
   fail(
     `screenshots/ holds ${screenshotFiles.length} image${screenshotFiles.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view`,
   );
 }
-for (const shot of screenshotFiles) {
-  if (!SHOT_NAME.test(shot)) {
-    fail(`screenshots/${shot}: a name is letters, digits and . _ -, 1 to 128 characters`);
-  }
+const dossier = buildDossier(outputDir, {
+  text_max_bytes: DOSSIER_TEXT_LIMIT,
+  screenshots: SHOT_LIMIT,
+  dashboard: { max_files: 400, max_bytes: 4_194_304 },
+});
+if (dossier.length > DOSSIER_BYTE_LIMIT) {
+  fail(`dossier is ${dossier.length} bytes; compress the screenshots to fit ${DOSSIER_BYTE_LIMIT} bytes`);
 }
-
-// The dossier goes last: the scorer rebuilds it from this output folder and
-// compares the bytes, so nothing may change after this line.
-writeFileSync(
-  join(outputDir, 'dossier.json'),
-  buildDossier(outputDir, {
-    text_max_bytes: DOSSIER_TEXT_LIMIT,
-    screenshots: SHOT_LIMIT,
-    dashboard: { max_files: 400, max_bytes: 4_194_304 },
-  }),
-);
+writeFileSync(join(outputDir, 'dossier.json'), dossier);
 
 const topFive = board
   .slice(0, 5)

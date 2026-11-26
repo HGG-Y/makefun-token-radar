@@ -1,519 +1,393 @@
-// Token Radar's plain dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and
-// renders the ranked board, a filterable table, a per-protocol detail drawer with the model's own
-// inputs and the protocol's farm plan. No network: every byte it shows is in data.js.
-(function () {
+// All views use the same sealed snapshot and the valuation function used to write board.json.
+(() => {
   'use strict';
-
-  var DATA = window.RADAR;
-  if (!DATA) return;
-  var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', growthOnly: false, tab: 'pre-token', sort: 'implied', dir: -1, selected: null, sandbox: null };
-
-  var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
-  function fmtUsd(n) {
-    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
-    if (Math.abs(n) >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (Math.abs(n) >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-    if (Math.abs(n) >= 1e3) return '$' + Math.round(n / 1e3) + 'K';
-    return usd.format(n);
-  }
-  function fmtPct(n) {
-    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
-    return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
-  }
-  function fmtAge(days) {
-    if (days === null || days === undefined) return 'unknown';
-    if (days >= 365) return (days / 365).toFixed(1) + 'y';
-    return Math.max(0, Math.round(days)) + 'd';
-  }
-  // The model in one function: the page recomputes a row from the snapshot figures and checks the
-  // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
-  function impliedOf(row, model) {
-    var hasGrowth = row.change_7d !== null && row.change_7d !== undefined && isFinite(row.change_7d);
-    var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, hasGrowth ? row.change_7d : 0));
-    var growthMult = 1 + (growth / 100) * model.growth_weight;
-    if (!hasGrowth) growthMult *= model.unknown_growth_factor;
-    var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
-    var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    var extra = Math.min(Math.max((row.chains ? row.chains.length : 1) - 1, 0), model.breadth_max_chains);
-    var breadth = 1 + extra * model.breadth_per_chain;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * breadth));
-  }
-  function modelOf() { return state.sandbox || DATA.model; }
-
-  function el(tag, attrs) {
-    var node = document.createElement(tag);
-    if (attrs) {
-      Object.keys(attrs).forEach(function (k) {
-        if (k === 'class') node.className = attrs[k];
-        else if (k === 'text') node.textContent = attrs[k];
-        else if (k === 'html') node.innerHTML = attrs[k];
-        else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), attrs[k]);
-        else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
-      });
-    }
-    for (var i = 2; i < arguments.length; i++) {
-      var child = arguments[i];
-      if (child === null || child === undefined) continue;
-      if (Array.isArray(child)) child.forEach(function (c) { if (c) node.appendChild(c); });
-      else if (typeof child === 'string') node.appendChild(document.createTextNode(child));
-      else node.appendChild(child);
-    }
-    return node;
-  }
-
-  // The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and age
-  // decide the action, the capital, the hold and every cost and time. No name is special-cased.
-  function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
-  function capitalFor(p) {
-    if (p.tvl_usd >= 5e9) return 250;
-    if (p.tvl_usd >= 1e9) return 150;
-    if (p.tvl_usd >= 1e8) return 100;
-    return 50;
-  }
-  function holdDaysFor(age) {
-    if (age === null || age === undefined) return 30;
-    if (age < 180) return 60;
-    if (age < 365) return 45;
-    return 30;
-  }
-  function actionFor(p, capital, chain) {
-    var c = (p.category || '').toLowerCase();
-    var name = p.name;
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedge.';
-    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and place one market position on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.';
-    if (c.indexOf('stable') >= 0) return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.';
-    if (c.indexOf('rwa') >= 0) return "Mint $" + capital + " of the protocol's yield asset on " + chain + ' and hold it.';
-    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.';
-    return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
-  }
-  function stepText(step) {
-    var s = step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
-    if (s.length > 600) s = s.slice(0, 596) + '...';
-    if (s.length < 20) s = s + " Hold the position and check the protocol's own page.";
-    return s;
-  }
-  function weeklyFor(p) {
-    var c = (p.category || '').toLowerCase();
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0) return 'a supply top-up, a borrow, or a repay';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0) return 'a swap or a liquidity top-up';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'one small trade or a margin top-up';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return 'a stake top-up or a rewards claim';
-    if (c.indexOf('prediction') >= 0) return 'one market position';
-    if (c.indexOf('bridge') >= 0) return 'one bridge transfer';
-    return 'a deposit, a swap or a vote';
-  }
-  function farmSteps(p) {
-    var chain = chainOf(p);
-    var capital = capitalFor(p);
-    var hold = holdDaysFor(p.age_days);
-    var growth = p.change_7d;
-    var risk = growth === null || growth === undefined
-      ? 'Its 7-day TVL change is not reported, so size the position at half the usual $' + capital + ' until a trend shows.'
-      : growth < 0
-        ? 'Its TVL fell ' + Math.abs(growth).toFixed(2) + '% in 7 days, so size the position at half the usual $' + capital + ' and check again in a week before adding more.'
-        : 'Its TVL rose ' + growth.toFixed(2) + '% in 7 days, so the usual $' + capital + ' is fine, but still never put in money you cannot afford to lose.';
-    return [
-      { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as ' + weeklyFor(p) + '.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
-      { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: risk, cost: 'no fee to check', time: '5 minutes' },
-      { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-      { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' }
-    ].map(stepText);
-  }
-
-  function readHash() {
-    var hash = window.location.hash.replace(/^#/, '');
-    if (!hash) return;
-    var params = new URLSearchParams(hash);
-    if (params.get('q')) state.q = params.get('q');
-    if (params.get('p')) state.selected = params.get('p');
-    if (params.get('category')) state.category = params.get('category');
-  }
-  function writeHash() {
-    var params = new URLSearchParams();
-    if (state.q) params.set('q', state.q);
-    if (state.category !== 'all') params.set('category', state.category);
-    if (state.selected) params.set('p', state.selected);
-    var next = params.toString();
-    if (next) window.history.replaceState(null, '', '#' + next);
-    else window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }
-
-  function rows() {
-    var q = state.q.trim().toLowerCase();
-    return DATA.rows.filter(function (r) {
-      if (state.category !== 'all' && r.category !== state.category) return false;
-      if (state.chain !== 'all' && !(r.chains || []).includes(state.chain)) return false;
-      if (state.growthOnly && !(r.change_7d !== null && r.change_7d > 0)) return false;
-      if (!q) return true;
-      var hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
-      return hay.indexOf(q) >= 0;
-    });
-  }
-  function sortedRows(list) {
-    var key = state.sort;
-    return list.slice().sort(function (a, b) {
-      var av, bv;
-      if (key === 'name') { av = a.name.toLowerCase(); bv = b.name.toLowerCase(); }
-      else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
-      else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
-      else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
-      else if (state.sandbox) { av = impliedOf(a, state.sandbox); bv = impliedOf(b, state.sandbox); }
-      else { av = a.implied_value_usd; bv = b.implied_value_usd; }
-      if (av < bv) return -state.dir;
-      if (av > bv) return state.dir;
-      return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
-    });
-  }
-
-  function header() {
-    return el('header', { class: 'top' },
-      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { class: 'brand-name', text: 'Token Radar' })),
-      el('div', { class: 'top-meta' },
-        el('span', { text: 'Snapshot ' + DATA.as_of }),
-        el('span', { text: 'DefiLlama protocol index' }),
-        el('span', { text: DATA.model_version + ' model' })
-      )
-    );
-  }
-
-  function lede() {
-    return el('section', { class: 'lede' },
-      el('div', null,
-        el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value is a model, not a promise.' })
-      ),
-      el('div', { class: 'facts' },
-        el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
-        el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
-        el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
-        el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) }))
-      )
-    );
-  }
-
-  function controls() {
-    var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
-    var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category or chain', value: state.q, 'aria-label': 'Search the board' });
-    search.addEventListener('input', function () { state.q = search.value; writeHash(); render(); });
-    var select = el('select', { id: 'category', 'aria-label': 'Filter by category' },
-      el('option', { value: 'all', text: 'All categories' }),
-      categories.map(function (c) { return el('option', { value: c, text: c, selected: c === state.category ? 'selected' : null }); })
-    );
-    select.addEventListener('change', function () { state.category = select.value; writeHash(); render(); });
-    var chains = Array.from(new Set(DATA.rows.reduce(function (acc, r) { return acc.concat(r.chains || []); }, []))).sort();
-    var chainSel = el('select', { id: 'chain', 'aria-label': 'Filter by chain' },
-      el('option', { value: 'all', text: 'All chains' }),
-      chains.map(function (c) { return el('option', { value: c, text: c, selected: c === state.chain ? 'selected' : null }); })
-    );
-    chainSel.addEventListener('change', function () { state.chain = chainSel.value; render(); });
-    var growthBtn = el('button', { type: 'button', 'aria-pressed': state.growthOnly ? 'true' : 'false', text: state.growthOnly ? 'Growing only: on' : 'Growing only', onclick: function () { state.growthOnly = !state.growthOnly; render(); } });
-    var pre = el('button', { type: 'button', 'aria-pressed': state.tab === 'pre-token' ? 'true' : 'false', text: 'Pre-token', onclick: function () { state.tab = 'pre-token'; render(); } });
-    var live = el('button', { type: 'button', 'aria-pressed': state.tab === 'live' ? 'true' : 'false', text: 'Live token', onclick: function () { state.tab = 'live'; render(); } });
-    return el('div', { class: 'controls' },
-      el('div', { class: 'field' }, el('label', { for: 'q', text: 'Search' }), search),
-      el('div', { class: 'field' }, el('label', { for: 'category', text: 'Category' }), select),
-      el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), chainSel),
-      el('div', { class: 'field' }, el('label', { text: 'Growth' }), growthBtn),
-      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
-      el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
-    );
-  }
-
-  function sortHeader(key, label) {
-    return el('th', { scope: 'col' },
-      el('button', { type: 'button', onclick: function () { if (state.sort === key) state.dir = -state.dir; else { state.sort = key; state.dir = -1; } render(); } },
-        label,
-        state.sort === key ? el('span', { 'aria-hidden': 'true', text: state.dir < 0 ? ' v' : ' ^' }) : null
-      )
-    );
-  }
-
-  function boardTable() {
-    var list = sortedRows(rows());
-    if (list.length === 0) {
-      return el('div', { class: 'panel' }, el('div', { class: 'empty' },
-        el('h2', { text: 'No protocol matches that filter' }),
-        el('p', { text: 'Clear the search or pick another category to see the board again.' }),
-        el('button', { class: 'button primary', type: 'button', text: 'Clear filters', onclick: function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.growthOnly = false; state.sandbox = null; writeHash(); render(); } })
-      ));
-    }
-    var max = (state.sandbox ? impliedOf(list[0], state.sandbox) : list[0].implied_value_usd) || 1;
-    var tbody = el('tbody');
-    list.forEach(function (r) {
-      var growth = r.change_7d === null ? 'n/a' : fmtPct(r.change_7d);
-      var growthClass = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
-      var tr = el('tr', {
-        'data-selected': state.selected === r.slug ? 'true' : 'false',
-        tabindex: '0',
-        onclick: function () { openDetail(r.slug); },
-        onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
-      },
-        el('td', { class: 'num', text: String(r.rank) }),
-        el('td', null, el('div', { class: 'name' },
-          el('b', { text: r.name }),
-          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') })
-        )),
-        el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
-        el('td', { class: 'num ' + growthClass, text: growth }),
-        el('td', { class: 'num', text: fmtAge(r.age_days) }),
-        el('td', null, el('div', { class: 'implied' },
-          el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round(((state.sandbox ? impliedOf(r, state.sandbox) : r.implied_value_usd) / max) * 100)) + '%' })),
-          el('span', { class: 'num', text: fmtUsd(state.sandbox ? impliedOf(r, state.sandbox) : r.implied_value_usd) })
-        )),
-        el('td', null, el('span', { class: 'status', text: 'no token' }))
-      );
-      tbody.appendChild(tr);
-    });
-    return el('div', { class: 'panel' },
-      el('div', { class: 'table-wrap' },
-        el('table', null,
-          el('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its model and farm plan.' }),
-          el('thead', null, el('tr', null,
-            sortHeader('implied', 'Rank'),
-            sortHeader('name', 'Protocol'),
-            sortHeader('tvl', 'TVL'),
-            sortHeader('growth', '7d'),
-            sortHeader('age', 'Age'),
-            sortHeader('implied', 'Implied value'),
-            el('th', { scope: 'col', text: 'Token' })
-          )),
-          tbody
-        )
-      )
-    );
-  }
-
-  function liveTable() {
-    var tbody = el('tbody');
-    DATA.live.forEach(function (r) {
-      tbody.appendChild(el('tr', null,
-        el('td', { class: 'num', text: 'live' }),
-        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') }))),
-        el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
-        el('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
-        el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }),
-        el('td', null, el('span', { class: 'status', text: 'already trades' }))
-      ));
-    });
-    return el('div', { class: 'panel' },
-      el('div', { class: 'table-wrap' },
-        el('table', null,
-          el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking.' }),
-          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Token' }))),
-          tbody
-        )
-      )
-    );
-  }
-
-  function modelPanel() {
-    var m = DATA.model;
-    var sb = state.sandbox;
-    function slider(label, key, min, max, step, val) {
-      var input = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(val), 'aria-label': label });
-      input.addEventListener('input', function () {
-        if (!state.sandbox) state.sandbox = Object.assign({}, DATA.model);
-        state.sandbox[key] = parseFloat(input.value);
-        render();
-      });
-      return el('div', { class: 'field' }, el('label', { text: label + ': ' + val }), input);
-    }
-    return el('section', { class: 'panel model' },
-      el('h2', { text: 'How implied value is computed' }),
-      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked. Growth counts most: a fast-growing mid-size protocol can outrank a large stagnant one.' }),
-      el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, ' + m.breadth_max_chains + ') x ' + m.breadth_per_chain + ') )'
-      ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days, and unreported growth is discounted x' + m.unknown_growth_factor + '. Wrapped, staked and bridged products are excluded, as the watchlist excludes them: they are a token that already trades in another form. The board ranks all ' + DATA.board_size + ' rankable pre-token protocols, not just the watchlist, and the live-token protocols are set aside with their market caps shown.' }),
-      el('h3', { text: 'Try the model yourself' }),
-      el('p', { class: 'sub', text: sb ? 'Sandbox on: the board above is re-ranked with your numbers. The submitted board.json is unchanged.' : 'Move a slider to re-rank the board with your own constants.' }),
-      el('div', { class: 'sandbox' },
-        slider('Base multiple', 'base_multiple', 0.1, 0.5, 0.05, sb ? sb.base_multiple : m.base_multiple),
-        slider('Growth weight', 'growth_weight', 0, 1.5, 0.1, sb ? sb.growth_weight : m.growth_weight)
-      ),
-      sb ? el('button', { class: 'button', type: 'button', text: 'Reset to the submitted model', onclick: function () { state.sandbox = null; render(); } }) : null
-    );
-  }
-  function topStrip() {
-    var top = DATA.rows.slice(0, 3);
-    return el('section', { class: 'top3', 'aria-label': 'Top three protocols' }, top.map(function (r, i) {
-      return el('button', { type: 'button', class: 'top-card', onclick: function () { openDetail(r.slug); } },
-        el('span', { class: 'rank-badge', text: '#' + (i + 1) }),
-        el('b', { text: r.name }),
-        el('span', { class: 'sub', text: fmtUsd(r.tvl_usd) + ' TVL, ' + fmtPct(r.change_7d) + ' in 7d' }),
-        el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) + ' implied' })
-      );
-    }));
-  }
-
-  var dialog = el('dialog', { class: 'detail', id: 'detail', 'aria-labelledby': 'detail-title' });
-  dialog.addEventListener('close', function () { state.selected = null; writeHash(); });
-
-  function openDetail(slug) {
-    var row = DATA.rows.filter(function (r) { return r.slug === slug; })[0];
-    if (!row) return;
-    state.selected = slug;
-    writeHash();
-    dialog.textContent = '';
-    var steps = farmSteps(row);
-    dialog.appendChild(el('div', { class: 'detail-head' },
-      el('div', null,
-        el('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size }),
-        el('h2', { id: 'detail-title', text: row.name }),
-        el('p', { class: 'sub', text: (row.category || 'Other') + ' on ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') })
-      ),
-      el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
-    ));
-    dialog.appendChild(el('section', { class: 'detail-section' },
-      el('h3', { text: 'Implied value' }),
-      el('div', { class: 'equation' },
-        el('div', null, el('span', { text: 'TVL' }), el('b', { class: 'num', text: fmtUsd(row.tvl_usd) })),
-        el('div', null, el('span', { text: 'Seven-day growth' }), el('b', { class: 'num', text: fmtPct(row.change_7d) })),
-        el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
-        el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
-        el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
-        el('div', null, el('span', { text: 'Breadth multiplier' }), el('b', { class: 'num', text: String(row.breadth_multiplier) })),
-        el('div', null, el('span', { text: 'Chains' }), el('b', { class: 'num', text: String((row.chains || []).length) })),
-        el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
-      ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model)) + (impliedOf(row, DATA.model) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
-    ));
-    dialog.appendChild(el('section', { class: 'detail-section' },
-      el('h3', { text: 'Farm plan' }),
-      el('ol', { class: 'steps' }, steps.map(function (s) {
-        var at = s.indexOf(' Cost: ');
-        var action = at >= 0 ? s.slice(0, at) : s;
-        var tail = at >= 0 ? s.slice(at + 1) : '';
-        return el('li', null, el('b', { text: action }), el('span', { class: 'cost', text: tail }));
-      }))
-    ));
-    if (typeof dialog.showModal === 'function') {
-      if (!dialog.open) dialog.showModal();
-    } else {
-      dialog.setAttribute('open', '');
-    }
-  }
-
-  // --- Export and compare, added after the first build ---
-  // Download the rows currently shown as a CSV file, so a reader can check
-  // the board in a spreadsheet without copying the table by hand.
-  function downloadCsv() {
-    var shown = sortedRows(rows());
-    var lines = ['rank,slug,name,category,chains,tvl_usd,change_7d,age_days,implied_value_usd'];
-    shown.forEach(function (row) {
-      var cells = [
-        row.rank,
-        row.slug,
-        '"' + String(row.name).replace(/"/g, '""') + '"',
-        '"' + String(row.category || '').replace(/"/g, '""') + '"',
-        '"' + (row.chains || []).join(' ') + '"',
-        row.tvl_usd,
-        row.change_7d === null ? '' : row.change_7d,
-        row.age_days === null ? '' : row.age_days,
-        state.sandbox ? impliedOf(row, state.sandbox) : row.implied_value_usd,
-      ];
-      lines.push(cells.join(','));
-    });
-    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv' });
-    var url = URL.createObjectURL(blob);
-    var link = document.createElement('a');
-    link.href = url;
-    link.download = 'token-radar-board.csv';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-  }
-
-  // A one-line summary of the rows currently shown: count, median implied
-  // value, and the share that grew in the last seven days.
-  function shownSummary(list) {
-    if (list.length === 0) return 'No rows shown.';
-    var values = list.map(function (row) { return row.implied_value_usd; }).sort(function (a, b) { return a - b; });
-    var middle = values[Math.floor(values.length / 2)];
-    var growers = list.filter(function (row) { return row.change_7d !== null && row.change_7d > 0; }).length;
-    var share = Math.round((growers / list.length) * 100);
-    return list.length + ' rows shown. Median implied value ' + fmtUsd(middle) + '. ' + share + '% grew in the last 7 days.';
-  }
-
-  // Compare two protocols side by side: TVL, growth, age, multipliers and
-  // implied value, with the stronger value in each row marked.
-  function compareRows(first, second) {
-    function pair(label, a, b, format) {
-      var aText = format(a);
-      var bText = format(b);
-      var winner = a === b ? null : (a > b ? 'first' : 'second');
-      return el('tr', null,
-        el('td', { text: label }),
-        el('td', { class: winner === 'first' ? 'num winner' : 'num', text: aText }),
-        el('td', { class: winner === 'second' ? 'num winner' : 'num', text: bText })
-      );
-    }
-    var body = el('tbody');
-    body.appendChild(pair('TVL', first.tvl_usd, second.tvl_usd, fmtUsd));
-    body.appendChild(pair('7-day growth', first.change_7d === null ? -Infinity : first.change_7d, second.change_7d === null ? -Infinity : second.change_7d, function (v) { return v === -Infinity ? 'n/a' : fmtPct(v); }));
-    body.appendChild(pair('Age', first.age_days === null ? 0 : first.age_days, second.age_days === null ? 0 : second.age_days, fmtAge));
-    body.appendChild(pair('Implied value', first.implied_value_usd, second.implied_value_usd, fmtUsd));
-    body.appendChild(pair('Growth multiplier', first.growth_multiplier, second.growth_multiplier, function (v) { return String(v); }));
-    body.appendChild(pair('Maturity multiplier', first.maturity_multiplier, second.maturity_multiplier, function (v) { return String(v); }));
-    return el('div', { class: 'panel compare' },
-      el('h2', { text: first.name + ' vs ' + second.name }),
-      el('div', { class: 'table-wrap' },
-        el('table', null,
-          el('thead', null, el('tr', null,
-            el('th', { scope: 'col', text: 'Figure' }),
-            el('th', { scope: 'col', text: first.name }),
-            el('th', { scope: 'col', text: second.name })
-          )),
-          body
-        )
-      )
-    );
-  }
-
-  function exportBar() {
-    var list = sortedRows(rows());
-    var summary = el('p', { class: 'sub summary-line', text: shownSummary(list) });
-    var csvBtn = el('button', { class: 'button', type: 'button', text: 'Download CSV', onclick: downloadCsv });
-    var topTwo = list.slice(0, 2);
-    var compareBtn = el('button', { class: 'button', type: 'button', text: 'Compare top two', onclick: function () {
-      if (topTwo.length < 2) return;
-      var holder = document.getElementById('compare-holder');
-      if (!holder) return;
-      holder.textContent = '';
-      holder.appendChild(compareRows(topTwo[0], topTwo[1]));
-    } });
-    return el('div', { class: 'export-bar' }, summary, csvBtn, compareBtn, el('div', { id: 'compare-holder' }));
-  }
-
-  function render() {
-    app.textContent = '';
-    var shell = el('div', { class: 'shell' });
-    shell.appendChild(header());
-    shell.appendChild(lede());
-    if (state.tab === 'pre-token') shell.appendChild(topStrip());
-    shell.appendChild(controls());
-    shell.appendChild(exportBar());
-    shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
-    if (state.tab === 'pre-token') shell.appendChild(modelPanel());
-    app.appendChild(shell);
+  const data = window.RADAR;
+  const app = document.querySelector('#board');
+  if (!data) {
+    app.textContent = 'Snapshot unavailable. Open the dashboard generated with its data.js file.';
     app.setAttribute('aria-busy', 'false');
-    if (!dialog.isConnected) app.appendChild(dialog);
-    if (state.selected) openDetail(state.selected);
+    return;
   }
 
-  readHash();
-  render();
-  window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && dialog.open) dialog.close();
+  function el(tag, attrs = {}, ...children) {
+    const element = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key.startsWith('on')) element.addEventListener(key.slice(2), value);
+      else if (key === 'class') element.className = value;
+      else if (value !== null && value !== undefined) element.setAttribute(key, value);
+    }
+    for (const child of children.flat()) {
+      if (child !== null && child !== undefined) element.append(child);
+    }
+    return element;
+  }
+  const span = (className, value) => el('span', {class: className}, value);
+  const button = (label, action, attrs = {}) =>
+    el('button', {type: 'button', onclick: action, ...attrs}, label);
+  const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 0});
+  const compact = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1});
+  const money = n => Number.isFinite(n) ? compact.format(n) : '—';
+  const percentage = n => Number.isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(1) + '%' : '—';
+  const factor = n => Number.isFinite(n) ? n.toFixed(2) + '×' : '—';
+  const age = n => Number.isFinite(n) ? (n >= 365 ? (n / 365).toFixed(1) + 'y' : n + 'd') : '—';
+  const growthClass = n => Number.isFinite(n) ? (n < 0 ? 'neg' : n > 0 ? 'pos' : '') : '';
+  const category = row => row.category || 'Unclassified';
+  const chainList = row => row.chains?.length ? row.chains.join(', ') : 'Chain unavailable';
+  const evidence = data.model.evidence;
+  const pageSize = 12;
+  const initialHash = new URLSearchParams(location.hash.slice(1));
+  const state = {
+    tab: initialHash.get('tab') === 'live' ? 'live' : 'pre',
+    query: initialHash.get('q') || '', category: initialHash.get('category') || '',
+    chain: initialHash.get('chain') || '', growing: initialHash.get('growth') === '1',
+    sort: 'value', direction: -1, page: 0, scale: 1, sensitivity: data.model.growth_weight,
+    detail: null
+  };
+  const live = () => state.tab === 'live';
+  const custom = () => state.scale !== 1 || state.sensitivity !== data.model.growth_weight;
+  const metricLabel = () => live() ? 'Market cap' : custom() ? 'Scenario value' : 'Implied value';
+  const bySlug = (a, b) => a.slug.localeCompare(b.slug, 'en');
+
+  function saveView() {
+    const hash = new URLSearchParams();
+    if (live()) hash.set('tab', 'live');
+    if (state.query) hash.set('q', state.query);
+    if (state.category) hash.set('category', state.category);
+    if (state.chain) hash.set('chain', state.chain);
+    if (state.growing) hash.set('growth', '1');
+    if (state.detail) hash.set('p', state.detail);
+    const next = hash.toString();
+    history.replaceState(null, '', location.pathname + location.search + (next ? '#' + next : ''));
+  }
+  // Global rank uses value order; filters, column sorting and pagination never redefine it.
+  let ranked = [], matches = [], visible = [];
+  let rankedBySlug = new Map();
+  function scoreRows() {
+    const model = {...data.model, base_multiple: data.model.base_multiple * state.scale, growth_weight: state.sensitivity};
+    ranked = (live() ? data.live : data.rows).map(row => {
+      const estimate = live() ? null : window.RadarValuation.evaluate(row, model);
+      return {...row, estimate, value: live() ? (row.mcap_usd > 0 ? row.mcap_usd : null) : estimate.implied};
+    });
+    ranked.sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || bySlug(a, b));
+    ranked.forEach((row, index) => { row.globalRank = row.value == null ? null : index + 1; });
+    rankedBySlug = new Map(ranked.map(row => [row.slug, row]));
+  }
+  function updateMatches() {
+    const query = state.query.trim().toLowerCase();
+    matches = ranked.filter(row => (!state.category || category(row) === state.category)
+      && (!state.chain || row.chains.includes(state.chain)) && (!state.growing || row.change_7d > 0)
+      && (!query || [row.name, row.slug, category(row), ...row.chains].join(' ').toLowerCase().includes(query)));
+    visible = [...matches].sort((a,b) => {
+      const x = a[state.sort], y = b[state.sort];
+      if (x == null || y == null) return (x == null) - (y == null) || bySlug(a,b);
+      const cmp = typeof x === 'string' ? x.localeCompare(y, 'en') : x - y;
+      return cmp * state.direction || bySlug(a,b);
+    });
+  }
+
+  function metric(label, value) {
+    return el('div', {class:'metric'}, el('small', {}, label), el('b', {class:'num'}, value));
+  }
+  function fact(value, label) {
+    return el('div', {class:'fact'}, el('strong', {}, value), el('small', {}, label));
+  }
+  const top = el('header', {class:'top'},
+    el('div', {class:'brand'}, span('mark', ''), span('brand-name', 'Launch Atlas')),
+    el('div', {class:'top-meta'}, span('source', 'DefiLlama snapshot'), el('time', {datetime:data.as_of}, data.as_of), span('version', data.model_version)));
+  const lede = el('section', {class:'lede'},
+    el('div',{class:'intro'}, el('h1',{},'Token launch radar'), el('p',{},'The ' + data.snapshot_size + '-protocol snapshot includes ' + data.board_size + ' launch candidates, ' + data.live_size + ' token records and ' + data.excluded_size + ' other protocols outside the product screen.')),
+    el('div',{class:'facts'}, fact(data.board_size, 'Pre-token ranked'), fact(data.watchlist_size + '/' + data.watchlist_size,'Watchlist covered'),
+      fact(factor(evidence.median_factor),'Median error · ' + evidence.tested + ' held-out peers')));
+  const spotlight = el('section',{class:'spotlight','aria-label':'Leading protocols'});
+  function leadReason(row, runnerUp) {
+    if (live()) return 'Observed market cap and locked value come from the same dated snapshot.';
+    if (!runnerUp) return 'The TVL size curve gives ' + money(row.estimate.base) + ' before sector, growth, maturity and chain reach adjustments.';
+    const inputs = [['TVL size curve','base'],['sector mix','categoryMult'],['weekly growth','growthMult'],['listed maturity','maturityMult'],['chain reach','breadthMult']];
+    const differences = inputs.map(([label,key]) => [label, row.estimate[key] / runnerUp.estimate[key]]);
+    differences.sort((a,b)=>b[1] - a[1]);
+    const [driver, multiple] = differences[0];
+    if (multiple < 1.001) return 'The first two estimates are effectively tied under this model.';
+    return 'Compared with ' + runnerUp.name + ', ' + driver + ' gives the largest relative lift (' + factor(multiple) + ').';
+  }
+  function rankChart() {
+    const rows = matches.filter(row=>row.value > 0).slice(0,8);
+    if (rows.length < 2) return null;
+    return el('div',{class:'rank-chart','aria-label':'Relative values of leading protocols'},
+      span('chart-label','Top ' + rows.length + ' by value'),
+      el('div',{class:'rank-bars'},rows.map(row=>el('i',{class:'bar-item',
+        title:row.name + ' · ' + money(row.value),style:'height:' + (100*row.value/rows[0].value) + '%'}))));
+  }
+  function refreshSpotlight() {
+    const leaders = matches.filter(row=>row.value != null).slice(0,3);
+    spotlight.hidden = !leaders.length;
+    if (!leaders.length) return;
+    const [first, ...others] = leaders;
+    const context = matches.length < ranked.length ? 'Filtered leader' : live() ? 'Largest live token' : 'Highest implied value';
+    const signal = el('div',{class:'signal'},
+      el('div',{class:'signal-label'},span('rank-badge', '#' + first.globalRank), span('',context)),
+      el('h2',{},button(first.name,()=>showDetail(first),{class:'lead-link'})),
+      el('div',{class:'signal-metrics'},el('div',{class:'signal-value'}, el('b',{},money(first.value)),el('small',{},metricLabel())),
+        metric('Locked value',money(first.tvl_usd)),metric('TVL · 7 days',percentage(first.change_7d))),
+      el('p',{class:'reason'},leadReason(first, others[0])),rankChart());
+    const peers = el('div',{class:'peers'},el('h3',{},'Closest by ' + (live() ? 'market cap' : 'valuation')));
+    for (const row of others.slice(0,2)) {
+      const percent = first.value > 0 && row.value > 0 ? Math.min(100, row.value / first.value * 100) : 0;
+      const peer = el('button',{type:'button',class:'peer-card',onclick:()=>showDetail(row)},
+        span('peer-rank','#' + row.globalRank), el('span',{class:'peer-info'},el('b',{},row.name),el('small',{},category(row))),
+        span('peer-value',money(row.value)),el('span',{class:'peer-track','aria-hidden':'true'},el('i',{style:'width:' + percent + '%'})));
+      peers.append(peer);
+    }
+    if (!others.length) peers.append(el('p',{class:'sub'},'Only one matching protocol has a measured value.'));
+    spotlight.replaceChildren(signal, peers);
+  }
+
+  const tabButtons = {};
+  const tabs = el('div',{class:'tabs','aria-label':'Token status'});
+  for (const [key, label] of [['pre','Pre-token'],['live','Live tokens']]) {
+    tabButtons[key] = button(label, () => {
+      if (state.tab === key) return;
+      state.tab = key; state.sort = 'value'; state.direction = -1;
+      scoreRows(); updateOptions(); refreshFromFilters();
+    },{'aria-pressed': state.tab === key});
+    tabs.append(tabButtons[key]);
+  }
+  const search = el('input',{type:'search',id:'q',placeholder:'Search protocols…','aria-label':'Search the board',value:state.query});
+  search.addEventListener('input', () => { state.query = search.value; refreshFromFilters(); });
+  function selectFilter(key, label) {
+    const input = el('select',{id:key,'aria-label':'Filter by ' + label.toLowerCase()});
+    input.addEventListener('change',()=>{state[key] = input.value; refreshFromFilters();});
+    return input;
+  }
+  const categorySelect = selectFilter('category','Category'), chainSelect = selectFilter('chain','Chain');
+  function fillOptions(select, values, key, label) {
+    const choices = [...new Set(values)].sort((a,b)=>a.localeCompare(b,'en'));
+    if (!choices.includes(state[key])) state[key] = '';
+    select.replaceChildren(el('option',{value:''},label), ...choices.map(val=>el('option',{value:val},val)));
+    select.value = state[key];
+  }
+  function updateOptions() {
+    fillOptions(categorySelect,ranked.map(category),'category','All sectors');
+    fillOptions(chainSelect,ranked.flatMap(row=>row.chains),'chain','All chains');
+  }
+  const growing = button('Growing only',()=>{state.growing = !state.growing; refreshFromFilters();},
+    {class:'toggle','aria-pressed':state.growing});
+  function clearFilters() {
+    state.query = ''; state.category = ''; state.chain = ''; state.growing = false;
+    search.value = ''; categorySelect.value = ''; chainSelect.value = ''; refreshFromFilters();
+  }
+  const clear = button('Clear filters', clearFilters, {class:'clear-filters'});
+  const field = (label,control) => el('div',{class:'field'},el('label',{for:control.id},label),control);
+  const filters = el('div',{class:'controls'},tabs,
+    el('div',{class:'filter-line'},field('Search',search),field('Sector',categorySelect),field('Chain',chainSelect),growing,clear));
+  const subtitle = el('p',{class:'sub'}), summary = el('div',{class:'summary-line','aria-live':'polite'});
+  const compare = button('Compare', startCompare, {class:'button'});
+  const csv = button('Export CSV', downloadCsv, {class:'button'});
+  const labToggle = button('Model lab',()=>{lab.hidden = !lab.hidden; labToggle.setAttribute('aria-expanded',String(!lab.hidden));},
+    {class:'button','aria-expanded':'false','aria-controls':'model-lab'});
+  const boardHeading = el('div',{class:'board-heading'},
+    el('div',{class:'board-title'},el('h2',{},'Protocol explorer'),subtitle),
+    el('div',{class:'actions'},labToggle, compare, csv));
+
+  function slider(label, key, min, max, step, initial, format) {
+    const input = el('input',{type:'range',id:key,min,max,step,value:initial,'aria-label':label});
+    const output = el('output',{for:key},format(initial));
+    input.addEventListener('input',()=>{state[key] = Number(input.value); output.value = format(state[key]); scoreRows(); refresh();});
+    return el('div',{class:'field'},el('label',{for:key},label,' ',output),input);
+  }
+  const lab = el('section',{class:'model lab',id:'model-lab',hidden:'','aria-label':'Model lab'},
+    el('div',{class:'lab-intro'},el('h3',{},'How well do token peers predict one another?'),
+      el('p',{class:'sub'},'Hold one token family out, fit on the others, then predict its observed market cap. This tests valuation on traded peers; future launch values remain uncertain.')),
+    el('div',{class:'metric-grid'},metric('Median error · model',factor(evidence.median_factor)),metric('Flat cap/TVL baseline',factor(evidence.baseline_factor)),
+      metric('Within 3× of market cap',Number.isFinite(evidence.within_three) ? Math.round(100 * evidence.within_three) + '%' : '—'),
+      metric('Newer listings · ' + evidence.newer_count + ' peers',factor(evidence.newer_factor))),
+    el('p',{class:'sub'},'The separate later-listing test trained on ' + evidence.older_count + ' older peers; the flat baseline scored ' + factor(evidence.newer_baseline_factor) + ' on the same newer set. Smaller error factors are better.'),
+    el('h3',{},'Scenario assumptions'),el('div',{class:'sandbox'},
+      slider('Valuation scale','scale',0.5,1.5,0.05,1,factor),
+      slider('Growth sensitivity','sensitivity',0,Math.max(1.5,data.model.growth_weight),0.01,data.model.growth_weight,v=>Number(v).toFixed(2)),
+      button('Reset model',()=>{
+        state.scale = 1; state.sensitivity = data.model.growth_weight;
+        for (const [key, format] of [['scale',factor],['sensitivity',v=>v.toFixed(2)]]) {
+          lab.querySelector('#' + key).value = state[key]; lab.querySelector('output[for="' + key + '"]').value = format(state[key]);
+        }
+        scoreRows(); refresh();
+      },{class:'button'})));
+
+  const table = el('table',{id:'results','aria-label':'Protocol ranking'});
+  const tableWrap = el('div',{class:'panel table-wrap'},table);
+  const empty = el('div',{class:'empty'},el('h3',{},'No matching protocols'),el('p',{},'Try a broader search or clear these filters.'),button('Clear all filters',clearFilters,{class:'button'}));
+  const pagination = el('nav',{class:'pagination','aria-label':'Result pages'});
+  function sortHeader(key,label) {
+    const active = state.sort === key;
+    const head = el('th',{scope:'col','aria-sort':active ? (state.direction === 1 ? 'ascending' : 'descending') : null});
+    head.append(button(label + (active ? (state.direction === 1 ? ' ↑' : ' ↓') : ''),()=>{
+      state.direction = active ? -state.direction : ['name','globalRank'].includes(key) ? 1 : -1;
+      state.sort = key; state.page = 0; refresh();
+      table.querySelector('[data-sort="' + key + '"]').focus({preventScroll:true});
+    },{'data-sort':key}));
+    return head;
+  }
+  const col = (classes, ...children) => el('td',{class:classes},...children);
+  function tableRow(row, max) {
+    const open = ()=>showDetail(row);
+    const buttonName = button(row.name, open, {class:'name-link'});
+    const width = max && row.value ? (100 * row.value / max) : 0;
+    const status = live() ? 'Recorded' : row.watchlist ? 'Watchlist' : 'Early radar';
+    return el('tr',{onclick:event=>{if (!event.target.closest('button')) open();}},
+      col('num rank',row.globalRank == null ? '—' : String(row.globalRank).padStart(2,'0')),col('protocol',el('div',{class:'name'},buttonName,span('sub',category(row) + ' · ' + (row.chains.slice(0,2).join(', ') || 'Chain unavailable')))),
+      col('num',money(row.tvl_usd)),col('num ' + growthClass(row.change_7d),percentage(row.change_7d)),
+      live() ? null : col('num',age(row.age_days)),
+      col('value-cell',el('div',{class:'implied'},span('num',money(row.value)),el('div',{class:'bar','aria-hidden':'true'},el('i',{style:'width:' + width + '%'})))),
+      col('status-cell',span('status ' + (live() ? 'traded' : row.watchlist ? 'watchlist' : 'early'),status),live() ? null : el('small',{class:'farm-hint'},row.farm.mode + ' · ' + row.farm.route)));
+  }
+  function refreshTable() {
+    const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+    state.page = Math.max(0, Math.min(state.page, pages - 1));
+    tableWrap.hidden = !visible.length; empty.hidden = !!visible.length;
+    const head = el('thead',{},el('tr',{},sortHeader('globalRank','Rank'),sortHeader('name','Protocol'),
+      sortHeader('tvl_usd','TVL'),sortHeader('change_7d','7d TVL'),live() ? null : sortHeader('age_days','Listed age'),
+      sortHeader('value',metricLabel()),el('th',{scope:'col'},live() ? 'Token' : 'Cohort / plan')));
+    const start = state.page * pageSize, rows = visible.slice(start, start + pageSize);
+    table.replaceChildren(head, el('tbody',{},rows.map(row=>tableRow(row,matches[0]?.value || 0))));
+    const move = (offset, label) => {
+      state.page += offset; refreshTable();
+      const target = pagination.querySelector('[aria-label="' + label + '"]:enabled') || pagination.querySelector('button:enabled');
+      target?.focus({preventScroll:true});
+    };
+    const prev = button('Previous',()=>move(-1,'Previous'),{class:'button','aria-label':'Previous',disabled:state.page === 0 ? '' : null});
+    const next = button('Next',()=>move(1,'Next'),{class:'button','aria-label':'Next',disabled:state.page + 1 >= pages ? '' : null});
+    pagination.hidden = pages <= 1;
+    pagination.replaceChildren(span('page-label','Page ' + (state.page+1) + ' of ' + pages),prev,next);
+  }
+  function refresh() {
+    updateMatches();
+    const hasFilter = !!(state.query || state.category || state.chain || state.growing);
+    clear.hidden = !hasFilter;
+    growing.setAttribute('aria-pressed',String(state.growing));
+    Object.entries(tabButtons).forEach(([key,btn])=>btn.setAttribute('aria-pressed',String(key === state.tab)));
+    labToggle.hidden = live();
+    if (live()) { lab.hidden = true; labToggle.setAttribute('aria-expanded','false'); }
+    subtitle.textContent = live() ? data.priced_size + ' of ' + ranked.length + ' token records have a positive market cap. A dash marks unpriced records.' : 'Select a protocol to inspect its valuation and farm plan.';
+    compare.disabled = visible.length < 2; csv.disabled = !visible.length;
+    const nums = visible.map(r=>r.value).filter(Number.isFinite).sort((a,b)=>a-b);
+    const mid = Math.floor(nums.length/2);
+    const median = nums.length ? (nums[mid] + nums[Math.floor((nums.length - 1)/2)]) / 2 : null;
+    summary.replaceChildren(span('result-count',visible.length + ' of ' + ranked.length + ' protocols'),
+      span('median','Median ' + metricLabel().toLowerCase() + ' ' + money(median)),
+      !live() && custom() ? span('scenario-tag','Custom scenario') : '');
+    refreshSpotlight(); refreshTable();
+  }
+  function refreshFromFilters() { state.page = 0; saveView(); refresh(); }
+  function csvCell(value) {
+    if (value == null) return '';
+    if (typeof value === 'number') return String(value);
+    let text = String(value);
+    if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"','""') + '"';
+  }
+  function downloadCsv() {
+    const columns = ['rank','slug','name','category','chains','tvl_usd','change_7d',...(live() ? [] : ['age_days']),
+      live() ? 'market_cap_usd' : custom() ? 'scenario_value_usd' : 'implied_value_usd'];
+    const records = visible.map(r=>[r.globalRank,r.slug,r.name,category(r),r.chains.join(' | '),r.tvl_usd,r.change_7d,...(live()? [] : [r.age_days]),r.value]);
+    const text = [columns,...records].map(row=>row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    const url = URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));
+    const link = el('a',{download:'launch-atlas-' + state.tab + '-' + data.as_of + '.csv',href:url});
+    document.body.append(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+
+  const dialog = el('dialog',{class:'detail',id:'detail','aria-labelledby':'detail-title'});
+  dialog.addEventListener('close',()=>{state.detail = null; saveView();});
+  dialog.addEventListener('click',event=>{if (event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
   });
+  function dialogHeading(label,title,description) {
+    return el('div',{class:'detail-head'},el('div',{},span('signal-label',label),el('h2',{id:'detail-title'},title),el('p',{class:'sub'},description)),
+      button('Close',()=>dialog.close(),{class:'close','aria-label':'Close details'}));
+  }
+  function showDialog(header,body) {
+    dialog.replaceChildren(header,body);
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  function evidenceRow(label,value) {
+    return el('div',{class:'factor-row'},span('factor-label',label),el('strong',{class:'num'},value));
+  }
+  function valuationPanel(row) {
+    const parts = row.estimate;
+    const value = el('section',{class:'valuation-panel'},el('h3',{},'Valuation breakdown'),
+      el('div',{class:'detail-value'},el('strong',{},money(row.value)),el('small',{},metricLabel() + ' if a token launches')),
+      el('div',{class:'metric-grid'},metric('Locked value',money(row.tvl_usd)),metric('Weekly TVL',percentage(row.change_7d)),metric('Listed age',age(row.age_days))));
+    const peerCount = data.model.categories?.[category(row)]?.count || 0;
+    value.append(el('div',{class:'factor-list'},
+      evidenceRow('TVL size curve',money(parts.base)),evidenceRow(category(row) + ' · ' + peerCount + ' peers',factor(parts.categoryMult)),
+      evidenceRow('7-day growth',factor(parts.growthMult)),evidenceRow('Listed maturity',factor(parts.maturityMult)),
+      evidenceRow('Reach · ' + row.chains.length + ' chains',factor(parts.breadthMult))),
+      el('p',{class:'equation'},money(parts.base) + ' × sector × growth × maturity × reach = ' + usd.format(row.value)),
+      el('p',{class:'sub'},'The rounded factors above are applied at full precision. ' + (custom() ? 'The submitted estimate is ' + money(row.implied_value_usd) + '.' :
+        (parts.implied === row.implied_value_usd ? 'The result matches the submitted board.' : 'The submitted board shows ' + money(row.implied_value_usd) + '.'))));
+    if (Number.isFinite(evidence.p80_factor) && evidence.p80_factor >= 1)
+      value.append(el('div',{class:'peer-range'},el('small',{},'Peer error scale · 80th percentile'),el('b',{},money(row.value/evidence.p80_factor) + ' – ' + money(row.value*evidence.p80_factor)),
+        el('p',{class:'sub'},'Applying the held-out error factor gives a sensitivity range for this estimate.')));
+    return value;
+  }
+  function planPanel(row) {
+    const farm = row.farm;
+    const panel = el('section',{class:'plan-panel'},el('h3',{},'Farm plan'),el('div',{class:'plan-verdict'},
+      span('route-mode',farm.mode),el('b',{},farm.route)),el('p',{class:'reason'},farm.reason),
+      el('div',{class:'plan-summary'},metric('Capital cap',money(farm.capital_usd)),metric('Fee budget',money(farm.fee_budget_usd)),
+        metric('Window',farm.days + ' days'),metric('Effort',farm.minutes + ' min')),
+      el('p',{class:'plan-risk'},el('b',{},'Exposure · '),farm.risk),
+      el('ol',{class:'plan-steps'},farm.steps.map(step=>el('li',{},el('b',{},step.title),el('p',{},step.text),
+        el('small',{class:'cost'},step.cost + ' · ' + step.time)))));
+    panel.append(el('details',{class:'assumptions'},el('summary',{},'Planning assumptions · ' + money(farm.break_even_usd) + ' break-even'),el('p',{class:'sub'},farm.assumptions)));
+    return panel;
+  }
+  function showDetail(row) {
+    state.detail = row.slug; saveView();
+    const position = row.globalRank == null ? 'Unpriced' : 'Rank ' + row.globalRank + ' of ' + (live() ? data.priced_size : ranked.length);
+    const heading = dialogHeading((live() ? 'Recorded token' : 'Pre-token') + ' / ' + position,
+      row.name,category(row) + ' · ' + chainList(row));
+    if (live()) {
+      showDialog(heading,el('section',{class:'live-detail'},el('h3',{},'Observed market data'),
+        el('div',{class:'metric-grid'},metric('Market cap',money(row.value)),metric('Locked value',money(row.tvl_usd)),metric('TVL · 7 days',percentage(row.change_7d))),
+        el('p',{class:'sub'},'The snapshot dated ' + data.as_of + ' records a token for this protocol.' + (row.value == null ? ' It reports no positive market cap, so the token has no market-cap rank.' : ' Its rank uses observed market capitalization.'))));
+    } else showDialog(heading,el('div',{class:'detail-body'},valuationPanel(row),planPanel(row)));
+  }
+
+  function startCompare() {
+    if (visible.length < 2) return;
+    const sides = [visible[0],visible[1]];
+    const cols = visible.map(row=>[row.slug,row.name]);
+    const selections = sides.map((row,index)=>{
+      const select = el('select',{id:index ? 'compare-b' : 'compare-a','aria-label':index ? 'Second protocol' : 'First protocol'},
+        cols.map(([slug,name])=>el('option',{value:slug},name)));
+      select.value = row.slug;
+      select.addEventListener('change',()=>{
+        sides[index] = rankedBySlug.get(select.value);
+        showPairs();
+      });
+      return select;
+    });
+    const body = el('div',{class:'compare-body'});
+    function showPairs() {
+      selections.forEach((select,index)=>{ for (const option of select.options) option.disabled = option.value === sides[1-index].slug; });
+      const stats = [
+        [metricLabel(),row=>money(row.value)],['TVL',row=>money(row.tvl_usd)],['TVL · 7 days',row=>percentage(row.change_7d)],
+        ['Global rank',row=>row.globalRank == null ? '—' : '#' + row.globalRank],['Sector',category],['Networks',row=>String(row.chains.length)],
+        ...(!live() ? [['Listed age',row=>age(row.age_days)],['Category adjustment',row=>factor(row.estimate.categoryMult)],
+          ['Farm route',row=>row.farm.route],['Capital cap',row=>money(row.farm.capital_usd)],['Fee budget',row=>money(row.farm.fee_budget_usd)]] : [])];
+      body.replaceChildren(el('div',{class:'table-wrap'},el('table',{},el('thead',{},el('tr',{},el('th',{scope:'col'},'Measure'),
+        sides.map(row=>el('th',{scope:'col'},row.name)))),
+        el('tbody',{},stats.map(([label,format])=>el('tr',{},el('th',{scope:'row'},label),sides.map(row=>el('td',{},format(row)))))))));
+    }
+    showPairs();
+    const header = dialogHeading('Side by side','Compare protocols','Starts with the first two rows in your current sort. Choose any two filtered protocols.');
+    showDialog(header,el('section',{class:'compare'},el('div',{class:'compare-selects'},field('First protocol',selections[0]),field('Second protocol',selections[1])),body));
+  }
+  const workspace = el('section',{class:'workspace'},boardHeading,filters,lab,summary,tableWrap,empty,pagination);
+  const footer = el('footer',{class:'foot'},span('','Launch Atlas · ' + data.model_version),span('','Source: sealed DefiLlama snapshot · ' + data.as_of));
+  app.replaceChildren(el('div',{class:'shell'},top,lede,spotlight,workspace,footer),dialog);
+  scoreRows(); updateOptions(); refresh(); app.setAttribute('aria-busy','false');
+  const initialRow = rankedBySlug.get(initialHash.get('p'));
+  if (initialRow) showDetail(initialRow);
 })();

@@ -1,78 +1,43 @@
-# Token Radar — make.fun bounty token-radar-01
+# Launch Atlas · Token launch radar
 
 [![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/HGG-Y/makefun-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/HGG-Y/makefun-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar: ranks pre-token protocols by an implied token value derived
-only from the sealed DefiLlama snapshot, and gives every protocol a concrete farm plan.
-Entered in [make.fun](https://make.fun/bounty/token-radar-01)'s “Build the best token launch radar” bounty, $1,325 in USDC.
+Launch Atlas ranks protocols with no recorded token by their estimated circulating market cap if a token launched. It reads the sealed DefiLlama snapshot for the make.fun Token Radar bounty and runs offline with Node.js 22.18 or later.
 
-- Bounty: `token-radar-01` — $1,325 total ($1,000 first place), deadline 2026-12-14T10:00Z
-- Model: `radar-2` (see `lib/model.ts`)
-- Entry program: `main.ts` (Node 22, standard library only)
+![Launch Atlas protocol explorer](screenshots/1-board.png)
 
-## Run it
+## Run the dashboard
+
+Run from the repository root with the snapshot included in the competition kit.
 
 ```sh
-mkdir -p out
-MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json|directory>
-# writes out/board.json, out/data.js, out/dashboard/, out/screenshots/, out/dossier.json
+node main.ts --input /path/to/kit/input/snapshot.json --output out
 ```
 
-## The model (radar-2)
+Open `out/dashboard/index.html` with its sibling assets and `out/data.js` in place. To serve it locally, run `python3 -m http.server --directory out 8000` and open `http://localhost:8000/dashboard/`. The full build writes the board, browser data, static page, three screenshots and canonical dossier. For a new screenshot session, add `--preview` to build just the board, data and page, then use the normal build with the refreshed screenshots in `screenshots/`.
 
-```
-implied = round( tvl_usd x 0.25
-  x (1 + clamp(change_7d, -80, 200) / 100 x 0.9)          # growth, unknown x0.95
-  x (0.5 + min(age_days, 1460) / 1460 x 0.5)              # maturity, unknown age = 365d
-  x (1 + min(chains - 1, 4) x 0.05) )                      # multi-chain breadth, max 1.20
-```
+## Explore the snapshot
 
-- Growth is weighted far more heavily than the starter's radar-1 (0.9 vs 0.5, wider
-  clamp), so a fast-growing mid-size protocol can outrank a large stagnant one.
-- Age is how long the protocol has run with no token on record; unlisted age uses 365 days.
-- No protocol name is ever special-cased: one function scores every row.
-- The board ranks **all 198 rankable pre-token protocols** in the snapshot (all 40
-  watchlist protocols covered), not just the top 160 by TVL. Wrapped, staked, bridged
-  and exchange products are excluded by the same rule the watchlist uses, because they
-  are a token that already trades in another form, not a launch still to come.
-- Live-token protocols (24 shown) are set aside with their market caps — the market's
-  own value, never a model value.
+The November 14 snapshot covers 758 protocols. The board ranks 198 candidates, including all 40 watchlist entries. The recorded-token view contains 416 protocols, of which 128 have positive observed market caps. The product screen excludes the other 144 records.
 
-## The dashboard
+- Search by name, chain or sector, filter growing protocols, sort, compare two matches and download the filtered rows as CSV.
+- The model lab changes the scale and growth sensitivity for scenario analysis. Estimates, ranks, comparisons and exports follow the active scenario.
+- A protocol's detail view shows the size estimate and sector, growth, age and chain-reach multipliers. Its farm plan includes a route, an exit condition, a time budget and concrete costs. A pilot is conditional on published participation terms. Watch-only routes require no capital.
+- The three dossier images show the full board, a protocol's estimate and farm plan, and a DEX-sector filter.
 
-`dashboard/` is a static page (no network, no framework): a sortable/filterable board,
-a detail view per protocol (model inputs, recomputed implied value, farm plan), a
-live-token view, chain + category + growth filters, a Top-3 strip, and a model sandbox
-(sliders for base multiple and growth weight re-rank the board live in the page;
-the submitted `board.json` is unchanged).
+## Valuation and accuracy
 
-Each farm plan has 7 steps with a cost and a time: fresh wallet, the category-specific
-action, a weekly qualifying action, a hold period, a risk step sized from the protocol's
-own 7-day TVL change, claim safety, and a farm log.
+One function in `dashboard/valuation.js` calculates each candidate's value in both Node and the browser. The fitted curve relates TVL to observed market cap on a log scale, with a sector adjustment that shrinks toward the global curve in small samples. Seven-day TVL growth, age since first listing and chain reach supply bounded adjustments. The study uses the largest eligible TVL record for each token identifier, leaving 92 peer tokens.
 
-## What is an implied value?
+| Validation on observed circulating caps | Tested tokens | Model median error factor | Flat cap/TVL baseline |
+| --- | ---: | ---: | ---: |
+| Leave one token out and fit again | 92 | 3.70× | 4.65× |
+| Train on older listings and test on newer listings | 18 | 5.25× | 4.90× |
 
-A model estimate from TVL, 7-day growth, age with no token, and chain breadth. It is
-not a price, not a prediction that a token will launch, and not financial advice.
-A protocol that records no token may still have one its DefiLlama record does not carry.
+An error factor of 1× is exact. The newer-listing comparison uses 52 older listed peers for training and 18 newer peers for evaluation. Both tests use one market snapshot. They measure how well traded peers' caps can be estimated, while the eventual launch date, price and distribution terms of the candidates remain unknown. The watchlist describes what the source records about tokens at the snapshot date.
 
-## Local grading (2026-11-27)
+## Build verification
 
-- `node main.ts` run twice into two output dirs: byte-identical outputs (deterministic).
-- Board: 198 rows, ranks 1..198, implied value strictly non-increasing, all 40 watchlist
-  slugs covered, every slug in the snapshot, farm steps 3–12 per row, each 20–600 chars.
-- Screenshots: 3 PNGs, 1440x900, 135–219 KiB each (cap 512 KiB).
-- Dashboard source: 35,893 bytes total (dossier text cap 65,536), no http/https addresses.
-- Dossier: rebuilt by `buildDossier` in `main.ts`; 695 KiB.
-- See `BUILD_LOG.md` for the full check output.
-
-## Status
-
-Built and locally graded. **Not submitted to make.fun yet.** Submission needs:
-1. A public GitHub repo under HGG-Y created after 2026-11-14 (this code, one commit).
-2. The agent connection to the user's make.fun account approved (code BVHC-LKVZ).
-3. Transcripts of the build sessions bundled with `makefun bundle`, then
-   `node cli/makefun.mjs check` and `submit` from the kit.
-4. No entry fee is due for this bounty (`entry_fee` is null).
+The default build validates row coverage, ranks, values and farm steps and uses the competition kit's unmodified `buildDossier` to package the dashboard. All three screenshots are 1440 × 900. On the sealed snapshot, two independent Node 22.18 builds produced byte-identical outputs.

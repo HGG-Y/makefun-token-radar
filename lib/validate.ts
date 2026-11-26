@@ -101,8 +101,10 @@ function modelMatchesRow(board: BoardRow[]): string | null {
     if (row.model.age_days !== row.age_days) {
       return `${row.slug}: the model says age ${row.model.age_days}, the row says ${row.age_days}`;
     }
-    if (row.model.base_multiple !== 0.25) {
-      return `${row.slug}: the model base multiple is ${row.model.base_multiple}, not 0.25`;
+    const m = row.model;
+    const product = m.size_base_usd * m.growth_multiplier * m.maturity_multiplier * m.breadth_multiplier * m.category_multiplier;
+    if (Math.min(1e14, Math.max(1, Math.round(product))) !== row.implied_value_usd) {
+      return `${row.slug}: the recorded value does not match the model factors`;
     }
   }
   return null;
