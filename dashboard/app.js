@@ -403,6 +403,98 @@
     }
   }
 
+  // --- Export and compare, added after the first build ---
+  // Download the rows currently shown as a CSV file, so a reader can check
+  // the board in a spreadsheet without copying the table by hand.
+  function downloadCsv() {
+    var shown = sortedRows(rows());
+    var lines = ['rank,slug,name,category,chains,tvl_usd,change_7d,age_days,implied_value_usd'];
+    shown.forEach(function (row) {
+      var cells = [
+        row.rank,
+        row.slug,
+        '"' + String(row.name).replace(/"/g, '""') + '"',
+        '"' + String(row.category || '').replace(/"/g, '""') + '"',
+        '"' + (row.chains || []).join(' ') + '"',
+        row.tvl_usd,
+        row.change_7d === null ? '' : row.change_7d,
+        row.age_days === null ? '' : row.age_days,
+        state.sandbox ? impliedOf(row, state.sandbox) : row.implied_value_usd,
+      ];
+      lines.push(cells.join(','));
+    });
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'token-radar-board.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  // A one-line summary of the rows currently shown: count, median implied
+  // value, and the share that grew in the last seven days.
+  function shownSummary(list) {
+    if (list.length === 0) return 'No rows shown.';
+    var values = list.map(function (row) { return row.implied_value_usd; }).sort(function (a, b) { return a - b; });
+    var middle = values[Math.floor(values.length / 2)];
+    var growers = list.filter(function (row) { return row.change_7d !== null && row.change_7d > 0; }).length;
+    var share = Math.round((growers / list.length) * 100);
+    return list.length + ' rows shown. Median implied value ' + fmtUsd(middle) + '. ' + share + '% grew in the last 7 days.';
+  }
+
+  // Compare two protocols side by side: TVL, growth, age, multipliers and
+  // implied value, with the stronger value in each row marked.
+  function compareRows(first, second) {
+    function pair(label, a, b, format) {
+      var aText = format(a);
+      var bText = format(b);
+      var winner = a === b ? null : (a > b ? 'first' : 'second');
+      return el('tr', null,
+        el('td', { text: label }),
+        el('td', { class: winner === 'first' ? 'num winner' : 'num', text: aText }),
+        el('td', { class: winner === 'second' ? 'num winner' : 'num', text: bText })
+      );
+    }
+    var body = el('tbody');
+    body.appendChild(pair('TVL', first.tvl_usd, second.tvl_usd, fmtUsd));
+    body.appendChild(pair('7-day growth', first.change_7d === null ? -Infinity : first.change_7d, second.change_7d === null ? -Infinity : second.change_7d, function (v) { return v === -Infinity ? 'n/a' : fmtPct(v); }));
+    body.appendChild(pair('Age', first.age_days === null ? 0 : first.age_days, second.age_days === null ? 0 : second.age_days, fmtAge));
+    body.appendChild(pair('Implied value', first.implied_value_usd, second.implied_value_usd, fmtUsd));
+    body.appendChild(pair('Growth multiplier', first.growth_multiplier, second.growth_multiplier, function (v) { return String(v); }));
+    body.appendChild(pair('Maturity multiplier', first.maturity_multiplier, second.maturity_multiplier, function (v) { return String(v); }));
+    return el('div', { class: 'panel compare' },
+      el('h2', { text: first.name + ' vs ' + second.name }),
+      el('div', { class: 'table-wrap' },
+        el('table', null,
+          el('thead', null, el('tr', null,
+            el('th', { scope: 'col', text: 'Figure' }),
+            el('th', { scope: 'col', text: first.name }),
+            el('th', { scope: 'col', text: second.name })
+          )),
+          body
+        )
+      )
+    );
+  }
+
+  function exportBar() {
+    var list = sortedRows(rows());
+    var summary = el('p', { class: 'sub summary-line', text: shownSummary(list) });
+    var csvBtn = el('button', { class: 'button', type: 'button', text: 'Download CSV', onclick: downloadCsv });
+    var topTwo = list.slice(0, 2);
+    var compareBtn = el('button', { class: 'button', type: 'button', text: 'Compare top two', onclick: function () {
+      if (topTwo.length < 2) return;
+      var holder = document.getElementById('compare-holder');
+      if (!holder) return;
+      holder.textContent = '';
+      holder.appendChild(compareRows(topTwo[0], topTwo[1]));
+    } });
+    return el('div', { class: 'export-bar' }, summary, csvBtn, compareBtn, el('div', { id: 'compare-holder' }));
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
@@ -410,6 +502,7 @@
     shell.appendChild(lede());
     if (state.tab === 'pre-token') shell.appendChild(topStrip());
     shell.appendChild(controls());
+    shell.appendChild(exportBar());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
     app.appendChild(shell);
